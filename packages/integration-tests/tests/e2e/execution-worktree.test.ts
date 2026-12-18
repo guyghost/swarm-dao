@@ -23,6 +23,7 @@ import {
   systemClock,
 } from "@guyghost/swarm-dao-core";
 import { InMemoryDaoStateRepository } from "@guyghost/swarm-dao-core/adapters";
+import { PersistConflictError } from "@guyghost/swarm-dao-core/ports";
 
 const execAsync = promisify(exec);
 
@@ -95,6 +96,47 @@ describe("E2E: Execution worktree isolation", () => {
   test("re-preparing attaches to the existing branch (retry path)", async () => {
     const result = await workspace.prepare({ id: 1, title: "Isolated Feature" } as Pick<Proposal, "id" | "title">);
     expect(result.ok).toBe(true);
+  });
+
+  test("a persist conflict reuses the worktree and commits one execution audit", async () => {
+    const initial = createInitialState(path.join(repoDir, ".dao"));
+    initial.initialized = true;
+    initial.proposals.push({
+      id: 42,
+      title: "Retry",
+      type: "product-feature",
+      description: "test",
+      proposedBy: "user",
+      status: "controlled",
+      votes: [],
+      agentOutputs: [],
+      createdAt: systemClock.now(),
+    });
+    let state = structuredClone(initial);
+    let attempts = 0;
+    const repository = {
+      get: () => state,
+      markArchivedDirty() {},
+      reload: async () => {
+        state = structuredClone(initial);
+      },
+      persist: async () => {
+        if (++attempts === 1) {
+          await fs.writeFile(path.join(repoDir, ".dao/worktrees/42-retry/in-progress"), "keep");
+          throw new PersistConflictError("stale revision", true);
+        }
+      },
+    };
+    const result = await new ExecuteProposalUseCase({ repository, workspace, clock: systemClock }).execute({
+      proposalId: 42,
+      actor: "test",
+    });
+    if (!result.ok || !result.workspacePath) throw new Error("expected an isolated execution after retry");
+    expect(attempts).toBe(2);
+    expect(await fs.readFile(path.join(result.workspacePath, "in-progress"), "utf8")).toBe("keep");
+    expect(state.snapshots[42]?.branch).toBe("dao/42-retry");
+    expect(state.auditLog.filter((entry) => entry.action === "proposal_executed")).toHaveLength(1);
+    expect(state.proposals[0]?.status).toBe("executed");
   });
 
   test("full lifecycle records the isolated branch in the execution snapshot", async () => {
