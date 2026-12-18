@@ -1,0 +1,53 @@
+name: Governance verification
+
+on:
+  schedule:
+    - cron: "27 3 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "formal/**"
+      - "scripts/check-formal.sh"
+      - ".github/workflows/verification.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  formal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Check bounded TLA+ models
+        run: bash scripts/check-formal.sh
+
+  extended:
+    # The existing per-package CI already runs the default budgets on every PR.
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DAO_NIGHTLY: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.0"
+      - run: bun install --frozen-lockfile
+      - run: bun run setup-workspace
+      - run: bun run build
+      - name: Extended generated properties and model paths
+        run: bun test --timeout 60000 packages/core/tests/*.property.test.ts packages/core/tests/*.model.test.ts
+      - name: Process restarts and concurrent writers
+        run: bun test packages/cli/tests/*.process.test.ts
+      - name: Persistence and real Git worktree recovery
+        run: bun test packages/core/tests/commit-mutation.test.ts packages/core/tests/file-repository.concurrency.test.ts packages/integration-tests/tests/e2e/execution-worktree.test.ts

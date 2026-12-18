@@ -7,7 +7,7 @@ import { DEFAULT_CONFIG, type Proposal, type VotePosition } from "../src/types/i
 const position = fc.constantFrom<VotePosition>("for", "against", "abstain");
 const weight = fc.integer({ min: 1, max: 3 });
 const percent = fc.integer({ min: 1, max: 100 });
-const options = { numRuns: 500 };
+const options = { numRuns: process.env.DAO_NIGHTLY === "1" ? 5000 : 500 };
 const council = fc.array(fc.record({ weight, vote: fc.option(position) }), { minLength: 1, maxLength: 24 });
 
 function ballot(members: { weight: number; vote: VotePosition | null }[]) {
