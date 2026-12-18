@@ -120,7 +120,11 @@ describe("runHerdrWorker interruption recovery", () => {
           const workspaces = [
             { label: "sensor", workspace_id: "old" },
             { label: "sensor-r2", workspace_id: "retry" },
+            { label: "sensor-r3", workspace_id: "last-retry" },
             { label: "sensor-other", workspace_id: "unrelated" },
+            { label: "sensor-random", workspace_id: "random" },
+            { label: "sensor-r2-live", workspace_id: "live" },
+            { label: "sensor-r4", workspace_id: "outside-budget" },
           ];
           return { stdout: JSON.stringify({ result: { workspaces } }), stderr: "", exitCode: 0 };
         }
@@ -130,7 +134,7 @@ describe("runHerdrWorker interruption recovery", () => {
     };
     const result = await runHerdrWorker({ ...BASE_OPTIONS, runner }, "sensor", "PROMPT");
     expect(result).toEqual({ ok: false, error: "worker sensor failed after 3 attempts: transcript interrupted" });
-    expect(closed).toEqual(["old", "retry", "w9", "w9", "w9"]);
+    expect(closed).toEqual(["old", "retry", "last-retry", "w9", "w9", "w9"]);
   });
 });
 
