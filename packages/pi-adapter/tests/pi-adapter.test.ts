@@ -1319,6 +1319,52 @@ describe("swarmDaoExtension", () => {
     });
   });
 
+  describe("governance safeguards", () => {
+    async function runTool(name: string, params: Record<string, unknown>): Promise<string> {
+      const tool = _mockPi.tools.find((candidate) => candidate.name === name);
+      if (!tool) throw new Error(`Missing tool: ${name}`);
+      return (await tool.execute("test-id", params)).content[0].text;
+    }
+
+    beforeEach(async () => {
+      await seedInitializedDao();
+      const mod = await import("../src/index.js");
+      mod.default(asExtensionAPI(_mockPi));
+      await runTool("dao_propose", {
+        title: "Change login",
+        type: "security-change",
+        description: "Change login policy",
+        affectedPaths: ["src/auth/**"],
+      });
+    });
+
+    it("does not grant critical edits just because an open proposal covers the path", async () => {
+      await fs.writeFile(
+        path.join(DAO_ROOT, "config.json"),
+        JSON.stringify({ mode: "enforce", criticalPaths: ["src/auth/**"] }),
+      );
+      expect((await readTestProposal(1))?.affectedPaths).toEqual(["src/auth/**"]);
+      const decision = await runTool("dao_check_edit", { paths: ["src/auth/login.ts"] });
+      expect(decision).toContain("Blocked (enforce mode)");
+      expect(decision).toContain("src/auth/login.ts");
+      expect(await runTool("dao_check_edit", { paths: ["README.md"] })).toContain("Edit Gate — Allowed");
+    });
+
+    it("requires a reason, audits the Pi veto once and prevents execution after rejection", async () => {
+      const reject = (reason: string) => runTool("dao_reject", { proposalId: 1, reason });
+      expect(await reject("   ")).toContain("rejection reason is required");
+      expect((await readTestProposal(1))?.status).toBe("open");
+      await reject("Missing security review");
+      expect(await reject("Replace reason")).toContain('terminal status "rejected"');
+      expect(await runTool("dao_execute", { proposalId: 1 })).toContain("Must be controlled (current: rejected)");
+      const state = await readTestState();
+      expect(state.proposals[0]?.status).toBe("rejected");
+      expect(state.auditLog.filter((entry) => entry.action === "proposal_rejected")).toEqual([
+        expect.objectContaining({ proposalId: 1, actor: "pi", details: "DISCARD: Missing security review" }),
+      ]);
+    });
+  });
+
   // ── dao_update_proposal tool ────────────────────────────
 
   describe("dao_update_proposal tool", () => {

@@ -267,6 +267,17 @@ describe("tmux host adapter", () => {
     expect(line(fake.calls[newSessionIndex])).toContain("while :");
   });
 
+  test("logging is best effort before setup and appends only to this workspace", async () => {
+    const root = await fs.mkdtemp(path.join(workDir, "logs-"));
+    const adapter = createTmuxHostAdapter({ workDir: root });
+    expect(adapter.getWorkingDirectory()).toBe(root);
+    await adapter.log({ service: "test", level: "info", message: "before setup" });
+    await fs.mkdir(path.join(root, ".dao"));
+    await adapter.log({ service: "test", level: "warn", message: "retry" });
+    await adapter.log({ service: "test", level: "info", message: "done" });
+    expect(await adapter.readFile(".dao/tmux.log")).toBe("[tmux:warn] retry\n[tmux:info] done\n");
+  });
+
   test("readFile/writeFile are contained under workDir", async () => {
     const fake = fakeTmux();
     const adapter = createTmuxHostAdapter({ workDir, runner: fake.runner, command: "x" });

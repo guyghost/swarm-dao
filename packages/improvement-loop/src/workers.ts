@@ -251,7 +251,7 @@ function parseHerdrJson(raw: string): HerdrJson | null {
  * our label (or a retry variant) when we start is an orphan from a previous
  * attempt. Retries must converge instead of accumulating orphan panes
  * (dogfood-003 c6 finding: two MCP client timeouts left two workspaces). */
-async function closeLingeringWorkspaces(runner: HerdrRunner, baseName: string): Promise<void> {
+async function closeLingeringWorkspaces(runner: HerdrRunner, attemptLabels: readonly string[]): Promise<void> {
   let listed: Awaited<ReturnType<HerdrRunner["exec"]>>;
   try {
     listed = await runner.exec(["herdr", "workspace", "list"]);
@@ -262,7 +262,7 @@ async function closeLingeringWorkspaces(runner: HerdrRunner, baseName: string): 
   const workspaces = parseHerdrJson(listed.stdout)?.result?.workspaces ?? [];
   for (const workspace of workspaces) {
     const label = typeof workspace.label === "string" ? workspace.label : "";
-    if (!workspace.workspace_id || (label !== baseName && !label.startsWith(`${baseName}-r`))) continue;
+    if (!workspace.workspace_id || !attemptLabels.includes(label)) continue;
     await runner.exec(["herdr", "workspace", "close", workspace.workspace_id]).catch(() => undefined);
   }
 }
@@ -296,12 +296,14 @@ export async function runHerdrWorker(
   const maxAttempts = ORCHESTRATOR_MAX_WORKER_RETRIES + 1;
   let lastError = "unknown worker error";
 
-  // Orphaned workspace from a killed previous run under the same label?
-  // Close it before carving a fresh one.
-  await closeLingeringWorkspaces(runner, baseName);
+  // Share the exact labels with cleanup. A prefix like "sensor-r" also matches
+  // unrelated workspaces such as "sensor-random".
+  const attemptLabels = Array.from({ length: maxAttempts }, (_, index) =>
+    index === 0 ? baseName : `${baseName}-r${index + 1}`.slice(0, 32),
+  );
+  await closeLingeringWorkspaces(runner, attemptLabels);
 
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const agentName = attempt === 1 ? baseName : `${baseName}-r${attempt}`.slice(0, 32);
+  for (const agentName of attemptLabels) {
     let workspaceId: string | null = null;
     try {
       // Linked to the parent herdr session when one is detectable: series
