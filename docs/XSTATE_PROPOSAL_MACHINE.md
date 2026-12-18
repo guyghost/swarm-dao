@@ -30,6 +30,7 @@ open         ──DISCARD────▶   rejected
 
 deliberating ──APPROVE[tallyApproved]──▶  approved
 deliberating ──REJECT─────────────────▶   rejected
+deliberating ──ABORT_DELIBERATION─────▶   open
 
 approved     ──CONTROL_PASS[gatesPassed]──▶  controlled
 approved     ──CONTROL_FAIL────────────────▶  failed
@@ -41,17 +42,18 @@ controlled   ──FAIL─────────────▶  failed
 controlled   ──DISCARD──────────▶  rejected
 
 executed   ─ final
-failed     ─ final
+failed     ──REJECT────────────▶  rejected
 rejected   ─ final
 ```
 
-Two **escape hatches** are available from every non-terminal state:
+Two **escape hatches** are available from `open`, `deliberating`, `approved` and `controlled`:
 
 - `DISCARD` → `rejected` (explicit cancellation by an operator)
 - `ERROR { message }` → `failed` (any unrecoverable runtime error)
 
-Final states (`executed`, `failed`, `rejected`) are `type: "final"` and
-ignore further events.
+Only `executed` and `rejected` are final. `failed` permits only `REJECT`
+to record an auditable closure; it cannot resume execution. An interrupted
+deliberation can instead return to `open` before a decision is made.
 
 ### Distill decisions
 
@@ -71,15 +73,15 @@ ignore further events.
 
 | Guard | Fires on | Condition |
 | --- | --- | --- |
-| `tallyApproved` | `APPROVE` | `event.tally.approved === true` |
-| `gatesPassed` | `CONTROL_PASS` | `event.result.allGatesPassed && event.result.blockerCount === 0` |
+| `tallyApproved` | `APPROVE` | Recomputed tally from current votes and electorate approves |
+| `gatesPassed` | `CONTROL_PASS` | Replayed gates pass with no blockers in the current DAO context |
 
 A guard that fails leaves the proposal in its current state; the
 dispatch service reports the transition as rejected (see below).
 
 ## The dispatch service
 
-`dispatchProposalEvent(proposal, event): DispatchResult` is the only
+`dispatchProposalEvent(proposal, event, options): DispatchResult` is the only
 sanctioned mutation path. It:
 
 1. Refuses to act if the proposal is already in a final status
@@ -102,23 +104,18 @@ if (!result.ok) {
 }
 ```
 
-Payload-bearing events carry the full tallied / control-checked result;
-the guard reads it, the caller never picks the target status:
+The event payload is not authority. Both guarded events require `config`.
+Pass the same electorate, dependency list and DAO root used by the original
+checks, so a replay sees silent voters and in-flight delegation markers.
 
 ```ts
-dispatchProposalEvent(proposal, {
-  type: "APPROVE",
-  tally, // TallyResult — produced by the voting AI workers (signal)
-});
-
-dispatchProposalEvent(proposal, {
-  type: "CONTROL_PASS",
-  result, // ControlCheckResult — produced by the control gates (signal)
-});
+const options = { config: state.config, electorate: state.agents,
+  allProposals: state.proposals, daoRoot: state.daoRoot };
+// In deliberation:
+dispatchProposalEvent(proposal, { type: "APPROVE", tally }, options);
+// Later, in control:
+dispatchProposalEvent(proposal, { type: "CONTROL_PASS", result: control }, options);
 ```
-
-> The LLM workers produce votes and gate verdicts. They never choose a
-> status. The machine decides from the signal.
 
 ## What was removed
 
@@ -136,14 +133,9 @@ dispatchProposalEvent(proposal, {
 
 ## Where the model is consumed
 
-| Consumer | Calls |
-| --- | --- |
-| `host-tools/handlers.ts` | `dispatchProposalEvent` (7 sites) |
-| `delivery/execution.ts` | `dispatchProposalEvent` + `isProposalFinal` guard before execution |
-| `pi-adapter` | `dispatchProposalEvent` (5 sites) |
-| `opencode-adapter` | `dispatchProposalEvent` (4 sites) |
-
-No consumer names a target status. Every transition is an event.
+The proposal use cases in `packages/core/src/application/proposals/` and
+`packages/core/src/delivery/execution.ts` dispatch events. Hosts call the
+application rather than selecting a target status.
 
 ## Validation
 
@@ -151,11 +143,13 @@ The machine is tested for nominal flow, guards, forbidden transitions,
 escape hatches, and terminal immutability in:
 
 - `packages/core/tests/proposal.machine.test.ts`
+- `packages/core/tests/proposal.model.test.ts` (independent transition oracle)
+- [Proposal TLA+ model](../formal/Proposal.tla) (bounded safety checks)
 
 Run focused checks:
 
 ```bash
 bun run --cwd packages/core lint
 bun run --cwd packages/core typecheck
-bun run --cwd packages/core test -- proposal.machine.test.ts
+bun test packages/core/tests/proposal.machine.test.ts packages/core/tests/proposal.model.test.ts
 ```

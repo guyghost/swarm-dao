@@ -42,16 +42,19 @@ States: `open`, `deliberating`, `approved`, `controlled`, `executed`, `failed`, 
 | From | Event | Guard | To |
 |---|---|---|---|
 | open | DELIBERATE | — | deliberating |
-| deliberating | APPROVE | approved tally | approved |
+| deliberating | ABORT_DELIBERATION | interrupted | open |
+| deliberating | APPROVE | recomputed tally approved | approved |
 | deliberating | REJECT | — | rejected |
-| approved | CONTROL_PASS | all gates passed, no blocker | controlled |
+| approved | REJECT | — | rejected |
+| approved | CONTROL_PASS | replayed gates passed, no blocker | controlled |
 | approved | CONTROL_FAIL / FAIL | — | failed |
 | controlled | EXECUTE_SUCCESS | — | executed |
 | controlled | FAIL | — | failed |
-| any non-terminal | DISCARD | — | rejected |
-| any non-terminal | ERROR | — | failed |
+| open, deliberating, approved, controlled | DISCARD | — | rejected |
+| open, deliberating, approved, controlled | ERROR | — | failed |
+| failed | REJECT | closure only | rejected |
 
-Terminal states are immutable. Rollback is a compensating technical action based on an execution
+Only `executed` and `rejected` are immutable terminal states. Rollback is a compensating technical action based on an execution
 snapshot; it does not rewrite the historical proposal lifecycle.
 
 AI worker outputs are signals only: agent text is parsed into votes and scores, then deterministic
