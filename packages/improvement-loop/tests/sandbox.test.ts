@@ -107,6 +107,21 @@ describe("improvement-loop — bounded sandbox execution", () => {
     expect(runner).not.toBeNull();
   });
 
+  it("reports interrupted anchors without falling back to the host or probing again", async () => {
+    const calls: [string, number][] = [];
+    const run = sandboxAnchorRunner({ image: "node:22", timeoutMs: 500 }, "/repo", async (argv, timeout) => {
+      calls.push([line(argv.slice(0, 2)), timeout]);
+      return { stdout: "", stderr: "", exitCode: argv[1] === "--version" ? 0 : 124 };
+    });
+    expect(await run?.("first")).toEqual({ ok: false, detail: "exit 124" });
+    expect(await run?.("second")).toEqual({ ok: false, detail: "exit 124" });
+    expect(calls).toEqual([
+      ["container --version", 10_000],
+      ["container run", 500],
+      ["container run", 500],
+    ]);
+  });
+
   it("defers the fail-closed check until an anchor command runs", async () => {
     expect(sandboxAnchorRunner({ sandbox: "none" }, "/repo", fakeRunner([]))).toBeUndefined();
     const deferred = sandboxAnchorRunner({}, "/repo", fakeRunner([]));
