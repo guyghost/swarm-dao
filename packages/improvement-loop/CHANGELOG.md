@@ -1,5 +1,13 @@
 # @guyghost/swarm-dao-improvement
 
+## 0.6.11
+
+### Patch Changes
+
+- 9d8b643: Limit worker cleanup to exact Herdr attempt labels so unrelated workspaces sharing a retry prefix stay open.
+- Updated dependencies [a439429]
+  - @guyghost/swarm-dao-core@3.0.1
+
 ## 0.6.10
 
 ### Patch Changes
