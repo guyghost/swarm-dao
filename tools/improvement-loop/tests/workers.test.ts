@@ -230,7 +230,8 @@ describe("herdr worker executor — orphaned workspace cleanup (dogfood-003 c6 f
               workspaces: [
                 { label: "~", workspace_id: "wHome" },
                 { label: "orchestrator-sensor", workspace_id: "wOrphan" },
-                { label: "orchestrator-sensor-r1", workspace_id: "wOrphanRetry" },
+                { label: "orchestrator-sensor-r2", workspace_id: "wOrphanRetry" },
+                { label: "orchestrator-sensor-r1", workspace_id: "wUnrelatedFirst" },
                 { label: "someone-elses", workspace_id: "wOther" },
               ],
             },
@@ -258,6 +259,8 @@ describe("herdr worker executor — orphaned workspace cleanup (dogfood-003 c6 f
     expect(closeRetryIndex).toBeGreaterThan(-1);
     expect(closeIndex).toBeLessThan(createIndex);
     expect(closeRetryIndex).toBeLessThan(createIndex);
+    // The first attempt is unsuffixed, so -r1 is never one of our retries.
+    expect(commands.some((argv) => argv[2] === "close" && argv[3] === "wUnrelatedFirst")).toBe(false);
     // Unrelated workspaces (the operator's own, other labels) stay untouched.
     expect(commands.some((argv) => argv[2] === "close" && argv[3] === "wHome")).toBe(false);
     expect(commands.some((argv) => argv[2] === "close" && argv[3] === "wOther")).toBe(false);
