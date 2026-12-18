@@ -106,6 +106,34 @@ const BASE_OPTIONS = {
   pollIntervalMs: 0,
 };
 
+describe("runHerdrWorker interruption recovery", () => {
+  test("cleans only orphaned attempts and closes each fresh workspace after a read exception", async () => {
+    const fake = fakeHerdr({
+      read: () => {
+        throw new Error("transcript interrupted");
+      },
+    });
+    const closed: string[] = [];
+    const runner = {
+      exec: async (argv: readonly string[]) => {
+        if (argv[1] === "workspace" && argv[2] === "list") {
+          const workspaces = [
+            { label: "sensor", workspace_id: "old" },
+            { label: "sensor-r2", workspace_id: "retry" },
+            { label: "sensor-other", workspace_id: "unrelated" },
+          ];
+          return { stdout: JSON.stringify({ result: { workspaces } }), stderr: "", exitCode: 0 };
+        }
+        if (argv[1] === "workspace" && argv[2] === "close") closed.push(argv[3] ?? "");
+        return fake.runner.exec(argv);
+      },
+    };
+    const result = await runHerdrWorker({ ...BASE_OPTIONS, runner }, "sensor", "PROMPT");
+    expect(result).toEqual({ ok: false, error: "worker sensor failed after 3 attempts: transcript interrupted" });
+    expect(closed).toEqual(["old", "retry", "w9", "w9", "w9"]);
+  });
+});
+
 describe("runHerdrWorker agent start readiness", () => {
   test("retries agent start on the same pane while herdr reports agent_pane_busy", async () => {
     const fake = fakeHerdr({ start: [herdrError("agent_pane_busy"), herdrError("agent_pane_busy"), "ok"] });
