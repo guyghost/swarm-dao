@@ -594,6 +594,7 @@ Release workflow included (`.github/workflows/publish.yml`):
 
 ## Documentation
 
+- [Documentation index and verification guide](./docs/README.md)
 - [ADR-001: Unified Architecture](docs/ADR-001-unified-architecture.md)
 - [ADR-002: Hexagonal Functional Core](docs/ADR-002-hexagonal-core.md)
 - [Behavioral Models Overview](models/README.md)
