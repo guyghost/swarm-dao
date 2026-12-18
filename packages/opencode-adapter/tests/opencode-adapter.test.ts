@@ -340,6 +340,65 @@ describe("opencode-adapter", () => {
     });
   });
 
+  describe("governance safeguards", () => {
+    let directory: string;
+    let tools: Awaited<ReturnType<typeof setupPlugin>>["plugin"]["tool"];
+
+    beforeEach(async () => {
+      directory = await fs.mkdtemp(path.join(tmpdir(), "swarm-oc-governance-"));
+      tools = (await setupPlugin(directory)).plugin.tool;
+      await tools.dao_setup.execute({}, { directory });
+      await tools.dao_propose.execute(
+        {
+          title: "Change login",
+          type: "security-change",
+          description: "Change login policy",
+          affectedPaths: ["src/auth/**"],
+        },
+        { directory },
+      );
+    });
+
+    afterEach(async () => {
+      await fs.rm(directory, { recursive: true, force: true });
+    });
+
+    it("blocks a mixed edit when the critical file is covered only by an open proposal", async () => {
+      const state = await readPluginState(directory);
+      expect(state.proposals[0]?.affectedPaths).toEqual(["src/auth/**"]);
+      await fs.writeFile(
+        path.join(state.daoRoot, "config.json"),
+        JSON.stringify({ mode: "enforce", criticalPaths: ["src/auth/**"] }),
+      );
+      const decision = await tools.dao_check_edit.execute({ paths: ["README.md", "src/auth/login.ts"] }, { directory });
+      expect(decision).toContain("Blocked (enforce mode)");
+      expect(decision).toContain("src/auth/login.ts");
+      expect(await tools.dao_check_edit.execute({ paths: ["README.md"] }, { directory })).toContain(
+        "Edit Gate — Allowed",
+      );
+    });
+
+    it("does not accept agent votes before deliberation starts", async () => {
+      const agentId = (await readPluginState(directory)).agents[0]?.id;
+      if (!agentId) throw new Error("Expected an initialized council");
+      const result = await tools.dao_record_outputs.execute(
+        { proposalId: 1, outputs: [{ agentId, content: "VOTE: APPROVE", durationMs: 1, error: "" }] },
+        { directory },
+      );
+      expect(result).toContain("Expected deliberating (current: open)");
+      expect((await readPluginState(directory)).proposals[0]).toMatchObject({ status: "open", votes: [] });
+    });
+
+    it("refuses execution and outcome ratings before control", async () => {
+      expect(await tools.dao_execute.execute({ proposalId: 1 }, { directory })).toContain(
+        "Must be controlled (current: open)",
+      );
+      const result = await tools.dao_rate.execute({ proposalId: 1, score: 5, comment: "Premature" }, { directory });
+      expect(result).toContain("Proposal #1 is open, must be executed");
+      expect((await readPluginState(directory)).proposals[0]?.status).toBe("open");
+    });
+  });
+
   describe("dao_deliberate", () => {
     let testDir: string;
 
