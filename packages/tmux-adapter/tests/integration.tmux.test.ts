@@ -10,43 +10,51 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { DAOAgent, Proposal } from "@guyghost/swarm-dao-core";
-import { createTmuxHostAdapter, type TmuxRunner } from "../src/adapter.js";
+import { createTmuxHostAdapter } from "../src/adapter.js";
 
 const execAsync = promisify(execFile);
 const hasTmux = await execAsync("tmux", ["-V"])
   .then(() => true)
   .catch(() => false);
 
-function privateTmux(): TmuxRunner {
-  const socket = `dao-test-${randomUUID()}`;
-  return {
-    async exec([binary, ...args], options) {
-      if (binary !== "tmux") throw new Error(`Unexpected binary: ${binary}`);
-      try {
-        const output = await execAsync(binary, ["-L", socket, "-f", "/dev/null", ...args], {
-          ...options,
-          timeout: 3000,
-        });
-        return { ...output, exitCode: 0 };
-      } catch (error) {
-        return { stdout: "", stderr: String(error), exitCode: 1 };
-      }
-    },
-  };
-}
-
 describe.skipIf(!hasTmux)("tmux adapter (real tmux)", () => {
   let workDir: string;
-  let runner: TmuxRunner;
+  let socket: string;
+  let previousTmux: string | undefined;
 
   beforeEach(async () => {
-    runner = privateTmux();
+    previousTmux = process.env.TMUX;
+    socket = `dao-test-${randomUUID()}`;
     workDir = await fs.mkdtemp(path.join(tmpdir(), "swarm-dao-tmux-it-"));
+    // Keep a private server alive between commands. Let the real adapter spawn
+    // tmux without an injected runner; TMUX selects this socket in child processes.
+    const { stdout } = await execAsync("tmux", [
+      "-L",
+      socket,
+      "-f",
+      "/dev/null",
+      "new-session",
+      "-d",
+      "-s",
+      "fixture",
+      "-P",
+      "-F",
+      "#{socket_path},#{pid},0",
+      "sleep 60",
+    ]);
+    const address = stdout.trim();
+    if (!address.includes(`/${socket},`)) throw new Error(`Unexpected tmux address: ${address}`);
+    process.env.TMUX = address;
   });
 
   afterEach(async () => {
-    await runner.exec(["tmux", "kill-session", "-t", "=swarm-dao-p42-echo-agent"]);
-    await fs.rm(workDir, { recursive: true, force: true });
+    if (previousTmux === undefined) delete process.env.TMUX;
+    else process.env.TMUX = previousTmux;
+    try {
+      await execAsync("tmux", ["-L", socket, "kill-server"]);
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
   });
 
   const agent: DAOAgent = {
@@ -74,7 +82,7 @@ describe.skipIf(!hasTmux)("tmux adapter (real tmux)", () => {
     // The scripted agent: answer with a vote, echoing the $PROMPT variable.
     // (\n — printf renders the newlines; the command itself stays one line.)
     const command = `printf '## Analysis\\nprompt-was-%s\\n\\n## Vote\\nfor\\n\\n## Reasoning\\nr\\n' "$PROMPT"`;
-    const adapter = createTmuxHostAdapter({ runner, workDir, command, timeoutMs: 5000, pollIntervalMs: 100 });
+    const adapter = createTmuxHostAdapter({ workDir, command, timeoutMs: 5000, pollIntervalMs: 100 });
 
     const output = await adapter.spawnAgent({
       agent,
@@ -88,14 +96,13 @@ describe.skipIf(!hasTmux)("tmux adapter (real tmux)", () => {
     // The pane received the actual prompt content.
     expect(output.content).toContain("prompt-was-UNIQUE-PROMPT-42");
     // The session is cleaned up.
-    const sessions = await runner.exec(["tmux", "list-sessions"]);
+    const sessions = await execAsync("tmux", ["-L", socket, "list-sessions"]);
     expect(sessions.stdout).not.toContain("swarm-dao-p42");
   }, 20_000);
 
   test("keepSessions leaves the pane alive for inspection", async () => {
     const command = `printf '## Analysis\\na\\n\\n## Vote\\nabstain\\n\\n## Reasoning\\nr\\n'`;
     const adapter = createTmuxHostAdapter({
-      runner,
       workDir,
       command,
       timeoutMs: 5000,
@@ -105,7 +112,7 @@ describe.skipIf(!hasTmux)("tmux adapter (real tmux)", () => {
 
     const output = await adapter.spawnAgent({ agent, proposal, systemPrompt: "x" });
     expect(output.content).toContain("abstain");
-    const sessions = await runner.exec(["tmux", "list-sessions"]);
+    const sessions = await execAsync("tmux", ["-L", socket, "list-sessions"]);
     expect(sessions.stdout).toContain("swarm-dao-p42-echo-agent");
   }, 20_000);
 });
