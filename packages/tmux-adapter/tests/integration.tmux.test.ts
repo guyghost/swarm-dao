@@ -1,44 +1,51 @@
 // Integration: the real tmux binary, real detached panes, a scripted
 // "agent", real completion markers, and pane-streamed output harvested via
-// capture-pane. Skipped entirely when tmux is not installed. Cleanup kills
-// ONLY this adapter's sessions (never the developer's whole tmux server).
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { exec } from "node:child_process";
+// capture-pane. Skipped entirely when tmux is not installed. Each test owns
+// a private tmux socket and workspace, independent of the operator’s server.
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { createInitialState, type DAOAgent, type Proposal } from "@guyghost/swarm-dao-core";
-import { createTmuxHostAdapter } from "../src/adapter.js";
+import type { DAOAgent, Proposal } from "@guyghost/swarm-dao-core";
+import { createTmuxHostAdapter, type TmuxRunner } from "../src/adapter.js";
 
-const execAsync = promisify(exec);
-const hasTmux = await execAsync("tmux -V")
+const execAsync = promisify(execFile);
+const hasTmux = await execAsync("tmux", ["-V"])
   .then(() => true)
   .catch(() => false);
 
-/** Kill only the sessions this adapter created (prefix swarm-dao-). */
-async function killAdapterSessions(): Promise<void> {
-  try {
-    const { stdout } = await execAsync("tmux list-sessions -F '#{session_name}'");
-    const ours = stdout
-      .split("\n")
-      .map((name) => name.trim())
-      .filter((name) => name.startsWith("swarm-dao-"));
-    await Promise.all(ours.map((name) => execAsync(`tmux kill-session -t ${name}`).catch(() => undefined)));
-  } catch {
-    // No server / no sessions.
-  }
+function privateTmux(): TmuxRunner {
+  const socket = `dao-test-${randomUUID()}`;
+  return {
+    async exec([binary, ...args], options) {
+      if (binary !== "tmux") throw new Error(`Unexpected binary: ${binary}`);
+      try {
+        const output = await execAsync(binary, ["-L", socket, "-f", "/dev/null", ...args], {
+          ...options,
+          timeout: 3000,
+        });
+        return { ...output, exitCode: 0 };
+      } catch (error) {
+        return { stdout: "", stderr: String(error), exitCode: 1 };
+      }
+    },
+  };
 }
 
 describe.skipIf(!hasTmux)("tmux adapter (real tmux)", () => {
-  let workDir: string = "";
+  let workDir: string;
+  let runner: TmuxRunner;
 
-  beforeAll(async () => {
+  beforeEach(async () => {
+    runner = privateTmux();
     workDir = await fs.mkdtemp(path.join(tmpdir(), "swarm-dao-tmux-it-"));
   });
 
-  afterAll(async () => {
-    await killAdapterSessions();
+  afterEach(async () => {
+    await runner.exec(["tmux", "kill-session", "-t", "=swarm-dao-p42-echo-agent"]);
     await fs.rm(workDir, { recursive: true, force: true });
   });
 
@@ -51,7 +58,7 @@ describe.skipIf(!hasTmux)("tmux adapter (real tmux)", () => {
     systemPrompt: "",
   };
 
-  const proposal = {
+  const proposal: Proposal = {
     id: 42,
     title: "t",
     type: "product-feature",
@@ -60,14 +67,14 @@ describe.skipIf(!hasTmux)("tmux adapter (real tmux)", () => {
     status: "deliberating",
     votes: [],
     agentOutputs: [],
-    ...createInitialState(workDir),
-  } as unknown as Proposal;
+    createdAt: "2031-01-01T00:00:00.000Z",
+  };
 
   test("a real pane streams the agent output and the harvest captures it", async () => {
     // The scripted agent: answer with a vote, echoing the $PROMPT variable.
     // (\n — printf renders the newlines; the command itself stays one line.)
     const command = `printf '## Analysis\\nprompt-was-%s\\n\\n## Vote\\nfor\\n\\n## Reasoning\\nr\\n' "$PROMPT"`;
-    const adapter = createTmuxHostAdapter({ workDir, command, timeoutMs: 20_000, pollIntervalMs: 100 });
+    const adapter = createTmuxHostAdapter({ runner, workDir, command, timeoutMs: 5000, pollIntervalMs: 100 });
 
     const output = await adapter.spawnAgent({
       agent,
@@ -81,26 +88,24 @@ describe.skipIf(!hasTmux)("tmux adapter (real tmux)", () => {
     // The pane received the actual prompt content.
     expect(output.content).toContain("prompt-was-UNIQUE-PROMPT-42");
     // The session is cleaned up.
-    const sessions = await execAsync("tmux list-sessions").catch(() => ({ stdout: "" }));
+    const sessions = await runner.exec(["tmux", "list-sessions"]);
     expect(sessions.stdout).not.toContain("swarm-dao-p42");
   }, 20_000);
 
   test("keepSessions leaves the pane alive for inspection", async () => {
     const command = `printf '## Analysis\\na\\n\\n## Vote\\nabstain\\n\\n## Reasoning\\nr\\n'`;
     const adapter = createTmuxHostAdapter({
+      runner,
       workDir,
       command,
-      timeoutMs: 20_000,
+      timeoutMs: 5000,
       pollIntervalMs: 100,
       keepSessions: true,
     });
 
     const output = await adapter.spawnAgent({ agent, proposal, systemPrompt: "x" });
     expect(output.content).toContain("abstain");
-    const sessions = await execAsync("tmux list-sessions").then(
-      (r) => r.stdout,
-      () => "",
-    );
-    expect(sessions).toContain("swarm-dao-p42-echo-agent");
+    const sessions = await runner.exec(["tmux", "list-sessions"]);
+    expect(sessions.stdout).toContain("swarm-dao-p42-echo-agent");
   }, 20_000);
 });
